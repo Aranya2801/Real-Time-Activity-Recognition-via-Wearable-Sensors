@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live demo: real-time activity recognition from phone sensors</title>
+<meta name="description" content="A 1D-CNN and an HMM filter classifying walking, stairs, jogging, sitting and standing from phone IMU data, running in your browser.">
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a64; --line: #e2e0d8;
+    --accent: #1f5c4a;
+    --c0: #c2553a; --c1: #d9932b; --c2: #2f7d5b; --c3: #3a6ea5; --c4: #7a5aa6; --c5: #8a8a82;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1040px; margin: 0 auto; padding: 28px 20px 60px; }
+  h1 { font-size: 24px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  .lede { color: var(--muted); margin: 0 0 20px; max-width: 760px; }
+  a { color: var(--accent); }
+  .tabs { display: flex; gap: 6px; margin-bottom: 14px; }
+  .tabs button { border: 1px solid var(--line); background: transparent; padding: 7px 14px;
+    border-radius: 999px; cursor: pointer; font: inherit; color: var(--muted); }
+  .tabs button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 14px; align-items: end; margin-bottom: 14px; }
+  .controls label { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); gap: 4px; }
+  select, .btn { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px;
+    background: #fff; color: var(--ink); }
+  .btn { cursor: pointer; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; min-width: 84px; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .grid { display: grid; grid-template-columns: 280px 1fr; gap: 14px; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  .now .label { font-size: 34px; font-weight: 650; line-height: 1.1; margin: 2px 0 2px; }
+  .now .sub { color: var(--muted); font-size: 13px; min-height: 20px; }
+  .truth { margin-top: 6px; font-size: 13px; }
+  .bars { margin-top: 14px; display: grid; gap: 6px; }
+  .bar { display: grid; grid-template-columns: 86px 1fr 40px; align-items: center; gap: 8px; font-size: 13px; }
+  .bar .track { height: 10px; background: #efeee9; border-radius: 5px; overflow: hidden; }
+  .bar .fill { height: 100%; width: 0; border-radius: 5px; transition: width .12s linear; }
+  .bar .v { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .caption { font-size: 12px; color: var(--muted); margin: 0 0 4px; }
+  canvas { width: 100%; display: block; }
+  .stats { display: flex; flex-wrap: wrap; gap: 22px; margin-top: 12px; font-size: 13px; color: var(--muted); }
+  .stats b { display: block; font-size: 18px; color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px;
+    margin-right: 5px; vertical-align: -1px; background: var(--sw); }
+  .notes { margin-top: 22px; color: var(--muted); font-size: 14px; max-width: 780px; }
+  .notes p { margin: 0 0 10px; }
+  .status { font-size: 13px; color: var(--muted); }
+  .warn { color: #9a3b1f; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Real-time activity recognition from phone sensors</h1>
+  <p class="lede">A 96k-parameter 1D-CNN reads the last 2.56 s of accelerometer, gyroscope and gravity data
+    and makes a decision every 0.5 s; an HMM filter stops the label from flickering. Everything runs in
+    this page with onnxruntime-web. Code, method and full results are in the
+    <a href="https://github.com/Aranya2801/Real-Time-Activity-Recognition-via-Wearable-Sensors">GitHub repo</a>.</p>
+
+  <div class="tabs">
+    <button id="tab-replay" class="on">Replay a held-out subject</button>
+    <button id="tab-phone">Use your phone</button>
+  </div>
+
+  <div class="panel">
+    <div class="controls" id="replay-controls">
+      <label>Subject <select id="subject"></select></label>
+      <label>Speed <select id="speed">
+        <option value="1">1× (real time)</option><option value="5" selected>5×</option>
+        <option value="20">20×</option><option value="60">60×</option></select></label>
+      <label>Smoothing <select id="smooth">
+        <option value="hmm" selected>HMM filter</option><option value="none">none (raw model)</option></select></label>
+      <button class="btn primary" id="play" disabled>Play</button>
+      <button class="btn" id="restart" disabled>Restart</button>
+      <span class="status" id="status">Loading model…</span>
+    </div>
+    <div class="controls" id="phone-controls" hidden>
+      <button class="btn primary" id="phone-start" disabled>Start sensors</button>
+      <label>Smoothing <select id="smooth-phone">
+        <option value="hmm" selected>HMM filter</option><option value="none">none (raw model)</option></select></label>
+      <span class="status" id="phone-status">Put the phone in a front trouser pocket, the position used in the training data, then walk around.</span>
+    </div>
+
+    <div class="grid">
+      <div class="now">
+        <div class="caption">Prediction</div>
+        <div class="label" id="pred">–</div>
+        <div class="sub" id="conf"></div>
+        <div class="truth" id="truth"></div>
+        <div class="bars" id="bars"></div>
+      </div>
+      <div>
+        <p class="caption">User acceleration (x, y, z), last 10 s</p>
+        <canvas id="sig" height="150"></canvas>
+        <div id="timeline-wrap">
+          <p class="caption" style="margin-top:12px">Whole stream: true activity (top) and prediction (bottom)</p>
+          <canvas id="tl" height="64"></canvas>
+        </div>
+        <div class="legend" id="legend"></div>
+      </div>
+    </div>
+    <div class="stats">
+      <div><b id="s-dec">0</b>decisions</div>
+      <div id="s-acc-wrap"><b id="s-acc">–</b>correct so far</div>
+      <div><b id="s-sw">–</b>label changes / min</div>
+      <div><b id="s-ms">–</b>ms per inference</div>
+      <div><b id="s-t">0:00</b>stream time</div>
+    </div>
+  </div>
+
+  <div class="notes" id="notes-replay">
+    <p>The data is MotionSense (iPhone 6s in the front trouser pocket, 24 people, 50 Hz). Each subject's
+      recordings are joined in random order, each cut to its first 25 s, so the stream has activity changes
+      every few seconds. That is much more switching than a real day, so expect more errors right after a
+      change than you would see in practice.</p>
+    <p>Models were trained with 5-fold leave-subjects-out cross-validation, and the page always uses the
+      model of the fold in which the chosen subject was held out. The model has never seen this person.
+      Try subject 19 to see the worst case from the README.</p>
+  </div>
+  <div class="notes" id="notes-phone" hidden>
+    <p>Phone mode averages the five fold models. Sensor events are resampled to 50 Hz and converted to
+      CoreMotion units (g and rad/s). It needs HTTPS and, on iPhone, permission for motion data.
+      The training data came from one phone position, so the results depend a lot on how the phone sits
+      in the pocket. Treat this mode as an experiment; the replay numbers are the ones that were evaluated.</p>
+  </div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+<script type="module">
+import { softmax, HMMSmoother, StreamBuffer, decodeStream, fromDeviceMotion, Resampler } from "./har.js";
+
+ort.env.wasm.numThreads = 1;
+ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
+
+const $ = (id) => document.getElementById(id);
+const COLORS = [0, 1, 2, 3, 4, 5].map((i) => getComputedStyle(document.documentElement).getPropertyValue(`--c${i}`).trim());
+
+let meta, sessions = {};
+const st = { mode: "replay", playing: false, signal: null, labels: null, n: 0, i: 0,
+  buffer: null, smoother: null, preds: null, decisions: 0, correct: 0, switches: 0, last: -1,
+  inferMs: 0, busy: false, lastFrame: 0, carry: 0 };
+
+async function session(url) {
+  if (!sessions[url]) sessions[url] = await ort.InferenceSession.create(url, { executionProviders: ["wasm"] });
+  return sessions[url];
+}
+
+async function infer(sess, data) {
+  const t0 = performance.now();
+  const x = new ort.Tensor("float32", data, [1, meta.channels.length, meta.window]);
+  const out = await sess.run({ imu_window: x });
+  st.inferMs = 0.8 * st.inferMs + 0.2 * (performance.now() - t0);
+  return softmax(out.logits.data);
+}
+
+// ---------- UI pieces ----------
+function buildBars() {
+  $("bars").innerHTML = meta.classes.map((c, i) =>
+    `<div class="bar"><span>${c}</span><div class="track"><div class="fill" id="b${i}" style="background:${COLORS[i]}"></div></div><span class="v" id="v${i}"></span></div>`).join("");
+  $("legend").innerHTML = meta.classes.map((c, i) => `<span style="--sw:${COLORS[i]}">${c}</span>`).join("");
+}
+
+function showBelief(b) {
+  let k = 0;
+  b.forEach((v, i) => { if (v > b[k]) k = i; });
+  b.forEach((v, i) => { $("b" + i).style.width = (100 * v).toFixed(1) + "%"; $("v" + i).textContent = Math.round(100 * v) + "%"; });
+  $("pred").textContent = meta.classes[k];
+  $("pred").style.color = COLORS[k];
+  $("conf").textContent = `${Math.round(100 * b[k])}% confident`;
+  return k;
+}
+
+function fmtTime(samples) {
+  const s = Math.floor(samples / meta.fs);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function sizeCanvas(c) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth, h = Number(c.getAttribute("height"));
+  if (c.width !== Math.round(w * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); c.style.height = h + "px"; }
+  const ctx = c.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return [ctx, w, h];
+}
+
+// recent samples for the signal plot (both modes write here)
+const SIG_LEN = 500;
+const recent = new Float32Array(SIG_LEN * 3);
+let recentPos = 0;
+function remember(sample) {
+  recent.set([sample[0], sample[1], sample[2]], recentPos * 3);
+  recentPos = (recentPos + 1) % SIG_LEN;
+}
+
+function drawSignal() {
+  const [ctx, w, h] = sizeCanvas($("sig"));
+  ctx.clearRect(0, 0, w, h);
+  ctx.strokeStyle = "#e2e0d8"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
+  const lim = 1.5; // g
+  ["#c2553a", "#2f7d5b", "#3a6ea5"].forEach((col, ch) => {
+    ctx.strokeStyle = col; ctx.lineWidth = 1.3; ctx.beginPath();
+    for (let t = 0; t < SIG_LEN; t++) {
+      const v = recent[((recentPos + t) % SIG_LEN) * 3 + ch];
+      const x = (t / (SIG_LEN - 1)) * w, y = h / 2 - Math.max(-1, Math.min(1, v / lim)) * (h / 2 - 4);
+      t ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+    ctx.stroke();
+  });
+  ctx.fillStyle = "#6b6a64"; ctx.font = "11px system-ui";
+  ctx.fillText("+1.5 g", 4, 12); ctx.fillText("−1.5 g", 4, h - 4);
+}
+
+function drawTimeline() {
+  const [ctx, w, h] = sizeCanvas($("tl"));
+  ctx.clearRect(0, 0, w, h);
+  if (!st.labels) return;
+  const rowH = (h - 6) / 2, n = st.n;
+  const segs = st.segs;
+  segs.forEach(([start, lab], j) => {
+    const end = j + 1 < segs.length ? segs[j + 1][0] : n;
+    ctx.fillStyle = COLORS[lab];
+    ctx.fillRect((start / n) * w, 0, ((end - start) / n) * w + 0.5, rowH);
+  });
+  const hop = meta.hop;
+  for (let d = 0; d < st.decisions; d++) {
+    const at = meta.window - 1 + d * hop;
+    ctx.fillStyle = COLORS[st.preds[d]];
+    ctx.fillRect((at / n) * w, rowH + 6, (hop / n) * w + 0.6, rowH);
+  }
+  ctx.fillStyle = "#1d1d1b";
+  ctx.fillRect((st.i / n) * w - 1, 0, 2, h);
+}
+
+function updateStats() {
+  $("s-dec").textContent = st.decisions;
+  $("s-acc").textContent = st.decisions && st.mode === "replay" ? (100 * st.correct / st.decisions).toFixed(1) + "%" : "–";
+  const minutes = (st.decisions * meta.hop) / meta.fs / 60;
+  $("s-sw").textContent = minutes > 0.05 ? (st.switches / minutes).toFixed(1) : "–";
+  $("s-ms").textContent = st.inferMs ? st.inferMs.toFixed(1) : "–";
+  $("s-t").textContent = fmtTime(st.i);
+}
+
+function resetCounters(smoothSel) {
+  st.buffer = new StreamBuffer(meta.window, meta.hop, meta.channels.length);
+  st.smoother = $(smoothSel).value === "hmm" ? new HMMSmoother(meta.classes.length, meta.stay) : null;
+  st.decisions = 0; st.correct = 0; st.inferMs = 0; st.switches = 0; st.last = -1; st.i = 0; st.carry = 0;
+  recent.fill(0);
+  $("pred").textContent = "–"; $("pred").style.color = ""; $("conf").textContent = "waiting for 2.56 s of data"; $("truth").textContent = "";
+  meta.classes.forEach((_, i) => { $("b" + i).style.width = "0"; $("v" + i).textContent = ""; });
+}
+
+function record(label) {
+  if (st.last >= 0 && label !== st.last) st.switches++;
+  st.last = label;
+}
+
+// ---------- replay ----------
+async function loadSubject() {
+  st.playing = false; $("play").textContent = "Play";
+  const s = Number($("subject").value);
+  const info = meta.subjects.find((x) => x.subject === s);
+  $("status").textContent = "Loading…";
+  const fold = meta.folds.find((f) => f.fold === info.fold);
+  const [buf] = await Promise.all([fetch(`data/sub_${s}.bin`).then((r) => r.arrayBuffer()), session(fold.model)]);
+  st.sess = sessions[fold.model];
+  st.signal = decodeStream(buf, meta.scale);
+  st.n = info.n_samples; st.segs = info.segments;
+  st.labels = new Uint8Array(st.n);
+  info.segments.forEach(([start, lab], j) => st.labels.fill(lab, start, j + 1 < info.segments.length ? info.segments[j + 1][0] : st.n));
+  st.preds = new Uint8Array(Math.ceil(st.n / meta.hop));
+  resetCounters("smooth");
+  $("status").textContent = `${fmtTime(st.n)} of data · model from fold ${info.fold}`;
+  $("play").disabled = $("restart").disabled = false;
+  drawSignal(); drawTimeline(); updateStats();
+}
+
+async function step(now) {
+  if (st.mode !== "replay" || !st.playing) return;
+  requestAnimationFrame(step);
+  if (st.busy) return;
+  st.busy = true;
+  const dt = Math.min(now - st.lastFrame, 100);
+  st.lastFrame = now;
+  st.carry += (dt / 1000) * meta.fs * Number($("speed").value);
+  const C = meta.channels.length;
+  while (st.carry >= 1 && st.i < st.n) {
+    st.carry -= 1;
+    const sample = st.signal.subarray(st.i * C, st.i * C + C);
+    remember(sample);
+    const due = st.buffer.push(sample);
+    st.i++;
+    if (due) {
+      const p = await infer(st.sess, st.buffer.tensorData());
+      const b = st.smoother ? st.smoother.update(p) : p;
+      const k = showBelief(b);
+      const truth = st.labels[st.i - 1];
+      st.preds[st.decisions] = k;
+      st.decisions++;
+      if (k === truth) st.correct++;
+      record(k);
+      $("truth").innerHTML = `True activity: <b style="color:${COLORS[truth]}">${meta.classes[truth]}</b>${k === truth ? "" : ' <span class="warn">(wrong)</span>'}`;
+    }
+  }
+  if (st.i >= st.n) { st.playing = false; $("play").textContent = "Play"; }
+  drawSignal(); drawTimeline(); updateStats();
+  st.busy = false;
+}
+
+$("play").onclick = () => {
+  if (st.i >= st.n) resetCounters("smooth");
+  st.playing = !st.playing;
+  $("play").textContent = st.playing ? "Pause" : "Play";
+  if (st.playing) { st.lastFrame = performance.now(); requestAnimationFrame(step); }
+};
+$("restart").onclick = () => { resetCounters("smooth"); drawSignal(); drawTimeline(); updateStats(); };
+$("subject").onchange = loadSubject;
+$("smooth").onchange = () => { st.smoother = $("smooth").value === "hmm" ? new HMMSmoother(meta.classes.length, meta.stay) : null; };
+
+// ---------- phone ----------
+let phone = null;
+async function startPhone() {
+  if (phone) { stopPhone(); return; }
+  if (typeof DeviceMotionEvent === "undefined") { $("phone-status").textContent = "This browser has no motion sensor API."; return; }
+  if (typeof DeviceMotionEvent.requestPermission === "function") {
+    const r = await DeviceMotionEvent.requestPermission().catch(() => "denied");
+    if (r !== "granted") { $("phone-status").textContent = "Motion permission was not granted."; return; }
+  }
+  $("phone-status").textContent = "Loading models…";
+  const sess = await Promise.all(meta.folds.map((f) => session(f.model)));
+  resetCounters("smooth-phone");
+  const res = new Resampler(meta.fs);
+  const queue = [];
+  let working = false, gotEvent = false;
+  const onMotion = (e) => {
+    gotEvent = true;
+    for (const s of res.add(e.timeStamp || performance.now(), fromDeviceMotion(e))) queue.push(s);
+    if (!working) drain();
+  };
+  async function drain() {
+    working = true;
+    while (queue.length) {
+      const s = queue.shift();
+      remember(s);
+      st.i++;
+      if (st.buffer.push(s)) {
+        const data = st.buffer.tensorData();
+        const ps = [];
+        for (const ss of sess) ps.push(await infer(ss, data));
+        const p = ps[0].map((_, j) => ps.reduce((a, q) => a + q[j], 0) / ps.length);
+        const b = st.smoother ? st.smoother.update(p) : p;
+        record(showBelief(b));
+        st.decisions++;
+      }
+    }
+    working = false;
+  }
+  window.addEventListener("devicemotion", onMotion);
+  const draw = () => { if (!phone) return; drawSignal(); updateStats(); requestAnimationFrame(draw); };
+  phone = { onMotion };
+  requestAnimationFrame(draw);
+  $("phone-start").textContent = "Stop";
+  $("phone-status").textContent = "Reading sensors. The first prediction comes after 2.56 s.";
+  setTimeout(() => { if (phone && !gotEvent) $("phone-status").textContent = "No motion events arrived. Open this page on a phone (desktop browsers have no motion sensors)."; }, 2000);
+}
+function stopPhone() {
+  window.removeEventListener("devicemotion", phone.onMotion);
+  phone = null;
+  $("phone-start").textContent = "Start sensors";
+}
+$("phone-start").onclick = startPhone;
+$("smooth-phone").onchange = () => { st.smoother = $("smooth-phone").value === "hmm" ? new HMMSmoother(meta.classes.length, meta.stay) : null; };
+
+function setMode(m) {
+  st.mode = m;
+  $("tab-replay").classList.toggle("on", m === "replay");
+  $("tab-phone").classList.toggle("on", m === "phone");
+  for (const id of ["replay-controls", "notes-replay", "timeline-wrap", "s-acc-wrap"]) $(id).hidden = m !== "replay";
+  for (const id of ["phone-controls", "notes-phone"]) $(id).hidden = m !== "phone";
+  if (m === "phone") { st.playing = false; $("play").textContent = "Play"; resetCounters("smooth-phone"); }
+  else { if (phone) stopPhone(); loadSubject(); }
+  drawSignal(); updateStats();
+}
+$("tab-replay").onclick = () => setMode("replay");
+$("tab-phone").onclick = () => setMode("phone");
+window.addEventListener("resize", () => { drawSignal(); drawTimeline(); });
+
+// ---------- boot ----------
+meta = await fetch("data/meta.json").then((r) => r.json());
+buildBars();
+$("subject").innerHTML = meta.subjects.map((s) => `<option value="${s.subject}">${s.subject}</option>`).join("");
+$("subject").value = "5";
+$("phone-start").disabled = false;
+await loadSubject();
+</script>
+</body>
+</html>

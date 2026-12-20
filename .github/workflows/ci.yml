@@ -24,3 +24,15 @@ jobs:
         run: ruff check src tests scripts serve
       - name: test
         run: pytest -q
+
+  demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - name: browser demo matches the python pipeline
+        run: |
+          npm install --no-save onnxruntime-node
+          node tests/test_demo.mjs
